@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 // node tests/search.test.mjs [path/to/extract.js]
 const { searchRoom } = await import(process.argv[2] ? new URL(process.argv[2], `file://${process.cwd()}/`).href : "../src/extract.js");
 
-import { ME, Ev } from "./fake-event.mjs";
+import { ME, SITES, Ev } from "./fake-event.mjs";
 
 // n messages, one every 10 min; body(i) decides the text
 function makeWorld({ n, body, encrypted = true, search }) {
@@ -32,6 +32,7 @@ function makeWorld({ n, body, encrypted = true, search }) {
     ...(search ? { search: (opts) => search(opts, raw) } : {}),
   };
   globalThis.window = { mxMatrixClientPeg: { get: () => client } };
+  globalThis.location = { origin: SITES[0] };
   return { raw, pages: () => pages };
 }
 const ids = (r) => r.messages.map((m) => m.id);
@@ -40,7 +41,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
 // encrypted, small room: whole history, case and accent folding, all words required
 {
   const w = makeWorld({ n: 500, body: (i) => (i % 50 === 3 ? `Revisión del DEPLOY ${i}` : i % 50 === 4 ? `deploy only ${i}` : `chat ${i}`) });
-  const r = await searchRoom("!room:example.org", "revision deploy", 20);
+  const r = await searchRoom("!room:example.org", "revision deploy", 20, SITES);
   assert.equal(r.server, false);
   assert.deepEqual(ids(r), w.raw.filter((e) => /^Revisión/.test(e.content.body ?? "")).map((e) => e.event_id));
   assert.equal(r.messages.length, 10);
@@ -53,7 +54,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
 // encrypted, many matches: stops once the limit is reached, newest first
 {
   const w = makeWorld({ n: 10000, body: (i) => (i % 10 === 0 ? `release ${i}` : `chat ${i}`) });
-  const r = await searchRoom("!room:example.org", "release", 20);
+  const r = await searchRoom("!room:example.org", "release", 20, SITES);
   const expect = w.raw.filter((e) => /^release/.test(e.content.body ?? "")).slice(-20).map((e) => e.event_id);
   assert.deepEqual(ids(r), expect);
   assert.equal(r.more, true);
@@ -64,7 +65,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
 // encrypted, big room, rare word: page cap, reports how far back it looked
 {
   const w = makeWorld({ n: 10000, body: (i) => (i === 9990 || i === 100 ? `kubernetes ${i}` : `chat ${i}`) });
-  const r = await searchRoom("!room:example.org", "Kubernetes", 20);
+  const r = await searchRoom("!room:example.org", "Kubernetes", 20, SITES);
   assert.deepEqual(ids(r), ["$e9990"]);
   assert.equal(r.capped, true);
   assert.equal(r.more, false);
@@ -88,7 +89,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
     return { search_categories: { room_events: { count: hits.length, results, next_batch: from + 8 < hits.length ? String(from + 8) : undefined } } };
   };
   const w = makeWorld({ n: 3000, encrypted: false, search, body: (i) => (i % 100 === 1 ? `budget ${i}` : `chat ${i}`) });
-  const r = await searchRoom("!room:example.org", "budget", 20);
+  const r = await searchRoom("!room:example.org", "budget", 20, SITES);
   assert.equal(r.server, true);
   assert.equal(w.pages(), 0);
   assert.equal(calls, 3);
@@ -99,7 +100,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
   console.log(`server search: ${r.messages.length} hits in ${calls} calls, more=${r.more}`);
 
   const few = makeWorld({ n: 3000, encrypted: false, search, body: (i) => (i === 7 ? `budget ${i}` : `chat ${i}`) });
-  const r2 = await searchRoom("!room:example.org", "budget", 20);
+  const r2 = await searchRoom("!room:example.org", "budget", 20, SITES);
   assert.deepEqual(ids(r2), ["$e7"]);
   assert.equal(r2.more, false);
   assert.equal(r2.capped, false);
@@ -109,7 +110,7 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
 // unencrypted but the server refuses search: falls back to the scan
 {
   const w = makeWorld({ n: 400, encrypted: false, search: async () => { throw new Error("M_UNRECOGNIZED"); }, body: (i) => (i === 50 ? "budget plan" : `chat ${i}`) });
-  const r = await searchRoom("!room:example.org", "budget", 20);
+  const r = await searchRoom("!room:example.org", "budget", 20, SITES);
   assert.equal(r.server, false);
   assert.deepEqual(ids(r), ["$e50"]);
   assert.ok(w.pages() > 0);
@@ -120,10 +121,19 @@ const sortedAsc = (r) => r.messages.every((m, i, a) => !i || a[i - 1].ts <= m.ts
   makeWorld({ n: 10, body: (i) => `chat ${i}` });
   const w = makeWorld({ n: 10, body: (i) => (i === 5 ? "> <@ana:example.org> old quote budget\n\nnew text budget" : `chat ${i}`) });
   w.raw.find((e) => e.event_id === "$e5").content["m.relates_to"] = { "m.in_reply_to": { event_id: "$e2" } };
-  const r = await searchRoom("!room:example.org", "budget", 20);
+  const r = await searchRoom("!room:example.org", "budget", 20, SITES);
   assert.equal(r.messages[0].body, "new text budget");
   assert.equal(r.messages[0].replyTo, "$e2");
-  assert.ok((await searchRoom("!other:example.org", "x", 20)).error);
+  assert.ok((await searchRoom("!other:example.org", "x", 20, SITES)).error);
   console.log("reply fallback stripped; unknown room errors");
+}
+// the tab may have moved to a site that is not approved
+{
+  makeWorld({ n: 10, body: (i) => `chat ${i}` });
+  globalThis.location = { origin: "https://evil.example" };
+  assert.deepEqual(await searchRoom("!room:example.org", "chat", 20, SITES), { error: "not-approved", origin: "https://evil.example" });
+  globalThis.location = { origin: SITES[0] };
+  assert.equal((await searchRoom("!room:example.org", "chat", 20)).error, "not-approved", "no origins means not approved");
+  console.log("origin check OK");
 }
 console.log("ALL OK");

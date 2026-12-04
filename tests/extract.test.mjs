@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 // node tests/extract.test.mjs [path/to/extract.js]
 const { extractRoom } = await import(process.argv[2] ? new URL(process.argv[2], `file://${process.cwd()}/`).href : "../src/extract.js");
 
-import { ME, NAMES, Ev } from "./fake-event.mjs";
+import { ME, NAMES, SITES, Ev } from "./fake-event.mjs";
 
 function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) {
   const now = Date.now();
@@ -47,7 +47,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
     },
   };
   globalThis.window = { mxMatrixClientPeg: { get: () => client } };
-  globalThis.location = { hash: `#/room/${room.roomId}` };
+  globalThis.location = { hash: `#/room/${room.roomId}`, origin: SITES[0] };
   return { now, raw, pages: () => pages };
 }
 
@@ -55,7 +55,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
 {
   const w = makeWorld({ days: 30, everyMin: 10 });
   const since = w.now - 7 * 86400000;
-  const r = await extractRoom(5000, since);
+  const r = await extractRoom(5000, since, null, SITES);
   const expected = w.raw.filter((e) => !e.type && e.origin_server_ts >= since).length;
   assert.equal(r.messages.length, expected);
   assert.ok(r.messages.every((m) => m.ts >= since));
@@ -66,7 +66,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
 // window reaching the room start
 {
   const w = makeWorld({ days: 30, everyMin: 20 });
-  const r = await extractRoom(5000, w.now - 60 * 86400000);
+  const r = await extractRoom(5000, w.now - 60 * 86400000, null, SITES);
   assert.equal(r.truncated, false);
   assert.equal(r.messages.length, w.raw.filter((e) => !e.type).length);
   console.log(`60d window, 30d room: ${r.messages.length} msgs, truncated=${r.truncated}`);
@@ -74,7 +74,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
 // window beyond the 50-page cap
 {
   const w = makeWorld({ days: 120, everyMin: 10 });
-  const r = await extractRoom(5000, w.now - 60 * 86400000);
+  const r = await extractRoom(5000, w.now - 60 * 86400000, null, SITES);
   assert.equal(r.truncated, true);
   assert.equal(w.pages(), 50);
   console.log(`60d window, 120d room: ${r.messages.length} msgs from ${new Date(r.messages[0].ts).toISOString()}, truncated=${r.truncated}`);
@@ -82,7 +82,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
 // count-based mode unchanged
 {
   const w = makeWorld({ days: 30, everyMin: 10 });
-  const r = await extractRoom(200, 0);
+  const r = await extractRoom(200, 0, null, SITES);
   assert.equal(r.messages.length, 200);
   assert.equal(r.truncated, false);
   assert.equal(r.messages.at(-1).id, w.raw.filter((e) => !e.type).at(-1).event_id);
@@ -102,7 +102,7 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
       { event_id: "$n7", sender: "@ana:example.org", content: { body: "see", formatted_body: '<mx-reply><a href="https://matrix.to/#/@wanda:example.org">x</a></mx-reply>see' } },
     ],
   });
-  const r = await extractRoom(5000, w.now - 86400000 - 3600000);
+  const r = await extractRoom(5000, w.now - 86400000 - 3600000, null, SITES);
   const flag = Object.fromEntries(r.messages.map((m) => [m.id, !!m.toMe]));
   assert.deepEqual([flag.$n1, flag.$n2, flag.$n3, flag.$n4, flag.$n5, flag.$n6, flag.$n7], [true, true, true, true, false, false, false]);
   assert.equal(r.readTs, w.raw.find((e) => e.event_id === "$e3").origin_server_ts);
@@ -111,8 +111,17 @@ function makeWorld({ days, everyMin, members = 3, readIdx = null, extra = [] }) 
 // direct chat: everything from the other person
 {
   makeWorld({ days: 1, everyMin: 60, members: 2 });
-  const r = await extractRoom(5000, 0);
+  const r = await extractRoom(5000, 0, null, SITES);
   assert.ok(r.messages.every((m) => !!m.toMe === (m.sender !== "Wanda")));
   console.log("direct chat flags OK");
+}
+// the tab may have moved to a site that is not approved
+{
+  makeWorld({ days: 1, everyMin: 60 });
+  globalThis.location.origin = "https://evil.example";
+  assert.deepEqual(await extractRoom(10, 0, null, SITES), { error: "not-approved", origin: "https://evil.example" });
+  globalThis.location.origin = SITES[0];
+  assert.equal((await extractRoom(10, 0, null)).error, "not-approved", "no origins means not approved");
+  console.log("origin check OK");
 }
 console.log("ALL OK");

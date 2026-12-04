@@ -280,7 +280,7 @@ async function runInTab(func, args) {
   const u = new URL(tab.url);
   if (!cfg.sites.includes(u.origin)) return { error: "not-approved", origin: u.origin };
   try {
-    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", func, args });
+    const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", func, args: [...args, cfg.sites] });
     const out = res?.result ?? { error: "empty" };
     if (!out.error) out.base = u.origin + u.pathname + u.search;
     return out;

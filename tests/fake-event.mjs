@@ -1,4 +1,6 @@
 export const ME = "@wanda:example.org";
+// approved Element sites, passed to the injected functions
+export const SITES = ["https://chat.example.org"];
 export const NAMES = { [ME]: "Wanda", "@ana:example.org": "Ana", "@bo:example.org": "Bo" };
 export class Ev {
   constructor(o) { this.o = o; }
