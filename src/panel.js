@@ -89,11 +89,15 @@ function registerRefs(room) {
     }
     m.ref = r.n;
   }
-  const inWindow = new Set(room.messages.map((m) => m.id));
-  for (const m of room.messages) {
-    if (m.replyTo) m.replyRef = inWindow.has(m.replyTo) ? chat.refs.get(m.replyTo)?.n : undefined;
-    noteUrls(m.body);
-  }
+  linkReplies(room.messages);
+  for (const m of room.messages) noteUrls(m.body);
+}
+
+// a reply points at [#N] only when that message is shown too
+function linkReplies(ms) {
+  const ids = new Set(ms.map((m) => m.id));
+  for (const m of ms) if (m.replyTo) m.replyRef = ids.has(m.replyTo) ? chat.refs.get(m.replyTo)?.n : undefined;
+  return ms;
 }
 
 // fetch_url only opens links the user wrote, the room's messages hold or a
@@ -223,11 +227,8 @@ function setText(div, text) {
 }
 
 function addMsg(role, text) {
-  const entry = { role, text };
-  chat.log.push(entry);
-  const div = renderEntry(entry);
-  el.log.append(div);
-  el.log.scrollTop = el.log.scrollHeight;
+  const div = notice(text, role);
+  chat.log.push(entries.get(div));
   return div;
 }
 
@@ -354,18 +355,15 @@ async function runInTab(func, args) {
   // Only on approved Element sites: anywhere else the page could pose as Element and
   // feed Igor messages, receive its room searches, or notice it. Host access alone
   // is no guard, since the web tools need it for every site.
-  const origin = new URL(tab.url).origin;
-  if (!cfg.sites.includes(origin)) return { error: "not-approved", origin };
+  const u = new URL(tab.url);
+  if (!cfg.sites.includes(u.origin)) return { error: "not-approved", origin: u.origin };
   try {
     const [res] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, world: "MAIN", func, args });
     const out = res?.result ?? { error: "empty" };
-    if (!out.error) {
-      const u = new URL(tab.url);
-      out.base = u.origin + u.pathname + u.search;
-    }
+    if (!out.error) out.base = u.origin + u.pathname + u.search;
     return out;
   } catch (e) {
-    return { error: "inject", origin: new URL(tab.url).origin, message: String(e.message ?? e) };
+    return { error: "inject", origin: u.origin, message: String(e.message ?? e) };
   }
 }
 
@@ -497,19 +495,13 @@ function fitLines(messages, budget) {
 // the end. A new start takes 3/4 of the limits, leaving room to grow.
 function roomWindow(messages) {
   const budget = roomBudget();
-  // a reply points at [#N] only when that message is shown too
-  const withReplies = (ms) => {
-    const ids = new Set(ms.map((m) => m.id));
-    for (const m of ms) if (m.replyTo) m.replyRef = ids.has(m.replyTo) ? chat.refs.get(m.replyTo)?.n : undefined;
-    return ms;
-  };
   const start = messages.findIndex((m) => m.id === chat.anchor);
   if (start >= 0) {
-    const shown = withReplies(messages.slice(start));
+    const shown = linkReplies(messages.slice(start));
     if (size(shown) <= budget) return shown;
   }
-  const recent = withReplies(messages.slice(-Math.ceil(cfg.maxMsgs * 0.75)));
-  const shown = withReplies(recent.slice(recent.length - fitLines(recent, budget * 0.75).length));
+  const recent = linkReplies(messages.slice(-Math.ceil(cfg.maxMsgs * 0.75)));
+  const shown = linkReplies(recent.slice(recent.length - fitLines(recent, budget * 0.75).length));
   chat.anchor = shown[0]?.id ?? null;
   return shown;
 }
@@ -716,7 +708,8 @@ async function fetchUrl(url) {
   // no cookies: a planted link must not act as the user on sites they are logged in to
   const res = await fetch(url, { credentials: "omit" });
   // a redirect has already been followed; at least keep what it returned from the model
-  if (res.url && refusal(res.url)) throw new Error(`the page redirected to a link that cannot be opened: ${refusal(res.url)}`);
+  const why = res.url && refusal(res.url);
+  if (why) throw new Error(`the page redirected to a link that cannot be opened: ${why}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   let text = await res.text();
   if ((res.headers.get("content-type") ?? "").includes("html")) {
@@ -1013,8 +1006,8 @@ async function ask(text, opts = null) {
       if (opts.since) {
         question.content += ` There are ${r.messages.length} messages${opts.mentions ? " addressed to me" : ""} in this period.`;
         setText(shown, question.content);
+        r.parts = await summarizeParts(r, opts.task, status);
       }
-      if (opts.since) r.parts = await summarizeParts(r, opts.task, status);
     }
     const tools = opts?.since ? [] : [...(cfg.useTools ? TOOLS : []), ...(ctx.room ? [OLDER_TOOL, SEARCH_TOOL] : [])];
     let useTools = tools.length > 0;
@@ -1074,7 +1067,7 @@ async function ask(text, opts = null) {
     // otherwise every later question would carry this one and be refused too
     if (e.tooLong) {
       history.length = before;
-      for (let k = trims.length - 1; k >= 0; k--) if (trims[k][0] >= before) trims.splice(k, 1);
+      trims.length = 0;
       // the previous answer's pages may be what no longer fits
       answered = true;
     }
@@ -1238,15 +1231,14 @@ $("buttons").addEventListener("change", (e) => {
   }
   renderButtons();
 });
-$("keep-alive").addEventListener("change", (e) => {
-  const minutes = Math.floor(Number(e.target.value));
-  save({ keepAlive: minutes >= 1 ? minutes : DEFAULTS.keepAlive });
-  e.target.value = cfg.keepAlive;
-});
+function saveWhole(e, key, min) {
+  const n = Math.floor(Number(e.target.value));
+  save({ [key]: e.target.value !== "" && n >= min ? n : DEFAULTS[key] });
+  e.target.value = cfg[key];
+}
+$("keep-alive").addEventListener("change", (e) => saveWhole(e, "keepAlive", 1));
 $("part-days").addEventListener("change", (e) => {
-  const days = Math.floor(Number(e.target.value));
-  save({ partDays: e.target.value !== "" && days >= 0 ? days : DEFAULTS.partDays });
-  e.target.value = cfg.partDays;
+  saveWhole(e, "partDays", 0);
   prunePartCache();
 });
 $("forget").addEventListener("click", async () => {

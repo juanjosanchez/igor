@@ -86,18 +86,19 @@
   // granted host permissions; __denyPermissions = true makes requests fail
   const perms = new Set(JSON.parse(localStorage.getItem("harness-perms") || '["https://*/*"]'));
   const covers = (o) => perms.has(o) || (o.startsWith("https://") && perms.has("https://*/*"));
-  const persist = () => localStorage.setItem("harness-store", JSON.stringify(store));
-  const pick = (keys) => {
-    if (keys == null) return { ...store };
-    const ks = typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
-    return Object.fromEntries(ks.filter((k) => k in store).map((k) => [k, structuredClone(store[k])]));
-  };
   const sess = JSON.parse(sessionStorage.getItem("harness-session") || "{}");
-  const sessPersist = () => sessionStorage.setItem("harness-session", JSON.stringify(sess));
-  const sessPick = (keys) => {
-    if (keys == null) return structuredClone(sess);
-    const ks = typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
-    return Object.fromEntries(ks.filter((k) => k in sess).map((k) => [k, structuredClone(sess[k])]));
+  // a chrome.storage area over obj, saved to the given Web Storage under key
+  const area = (obj, webStorage, key) => {
+    const persist = () => webStorage.setItem(key, JSON.stringify(obj));
+    return {
+      get: async (keys) => {
+        if (keys == null) return structuredClone(obj);
+        const ks = typeof keys === "string" ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+        return Object.fromEntries(ks.filter((k) => k in obj).map((k) => [k, structuredClone(obj[k])]));
+      },
+      set: async (o) => { Object.assign(obj, structuredClone(o)); persist(); },
+      remove: async (k) => { for (const x of [].concat(k)) delete obj[x]; persist(); },
+    };
   };
   const tab = { id: 1, url: "https://element.example/#/room/" + startRoom };
   const updated = [];
@@ -119,15 +120,10 @@
   };
   window.__redact = (id) => raw.push({ event_id: `$x${posted++}`, type: "m.room.redaction", sender: ME, origin_server_ts: Date.now(), content: { redacts: id } });
   window.chrome = {
-    storage: { session: {
-      get: async (k) => sessPick(k),
-      set: async (o) => { Object.assign(sess, structuredClone(o)); sessPersist(); },
-      remove: async (k) => { for (const x of [].concat(k)) delete sess[x]; sessPersist(); },
-    }, local: {
-      get: async (k) => pick(k),
-      set: async (o) => { Object.assign(store, structuredClone(o)); persist(); },
-      remove: async (k) => { for (const x of [].concat(k)) delete store[x]; persist(); },
-    } },
+    storage: {
+      session: area(sess, sessionStorage, "harness-session"),
+      local: area(store, localStorage, "harness-store"),
+    },
     tabs: {
       query: async () => [tab], get: async () => tab, update: async () => tab,
       onActivated: { addListener() {} }, onUpdated: { addListener: (f) => updated.push(f) },
@@ -198,13 +194,7 @@
         const md = "### Decisions\n\n*   Ship on *Friday* [#1]\n    *   after the **freeze**\n*   Use `make check`\n\n1. first\n2. second\n\n---\nSee https://example.org/x and <b>not bold</b>\n```\n* not a list\n```";
         return new Response(JSON.stringify({ message: { content: md } }) + "\n" + JSON.stringify({ done: true }) + "\n");
       }
-      if (lastMsg.role === "user" && last.startsWith("search ")) {
-        const call = { function: { name: "search_room", arguments: { query: last.slice(7) } } };
-        return new Response(new ReadableStream({ start(c) {
-          c.enqueue(enc0.encode(JSON.stringify({ message: { content: "", tool_calls: [call] } }) + "\n" + JSON.stringify({ done: true }) + "\n"));
-          c.close();
-        } }));
-      }
+      if (lastMsg.role === "user" && last.startsWith("search ")) return toolCall("search_room", { query: last.slice(7) });
       if (lastMsg.role === "user" && last.startsWith("slow")) {
         return new Response(new ReadableStream({ async start(c) {
           for (const w of ["slow ", "answer ", "in ", "parts"]) {
