@@ -1,4 +1,5 @@
 import { extractRoom, searchRoom } from "./extract.js";
+import { escapeHtml, formatMsg, formatTime, markdownToHtml, messagesSize, normUrl, parseButtons, refusal, splitParts } from "./lib.js";
 
 const DEFAULT_BUTTONS = `Unread | unread | Summarize what I missed {period}: main topics, decisions, open questions and anything that needs my attention.
 Day | 1d | Summarize this room's discussion {period}: main topics, decisions, open questions and action items.
@@ -69,14 +70,6 @@ function save(patch) {
   chrome.storage.local.set(patch);
 }
 
-function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-}
-
-function formatTime(ts) {
-  return new Date(ts).toLocaleString("sv-SE").slice(0, 16);
-}
-
 function registerRefs(room) {
   if (!/^![^\s/?#]+$/.test(room.roomId ?? "")) return;
   for (const m of room.messages) {
@@ -103,16 +96,6 @@ function linkReplies(ms) {
 // fetch_url only opens links the user wrote, the room's messages hold or a
 // search returned. Room text can tell the model to fetch a URL it builds
 // itself, with the room's messages in it.
-function normUrl(u) {
-  try {
-    const x = new URL(u);
-    x.hash = "";
-    return x.href.replace(/\/$/, "");
-  } catch {
-    return null;
-  }
-}
-
 function noteUrls(text) {
   for (const raw of text.match(/https?:\/\/[^\s<>"'`]+/gi) ?? []) {
     for (const u of [raw, raw.replace(/[.,;:!?)\]}*_]+$/, "")]) {
@@ -151,65 +134,6 @@ function toMarkdown(text) {
   return mapRefs(text, (r) => `[#${r.n}](${r.url})`, true);
 }
 
-function inlineMarkdown(s) {
-  return s
-    .replace(/`([^`]+)`/g, "<code>$1</code>")
-    .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
-    .replace(/(^|[^*\w])\*(?=\S)([^*]*?\S)\*(?![*\w])/g, "$1<i>$2</i>");
-}
-
-// Escaped first, so only the tags added here exist. Links the model writes stay
-// plain text: a click on one would send whatever the model put in the URL.
-function renderMarkdown(text) {
-  const blocks = [];
-  const src = escapeHtml(text).replace(/```(?:\w*)\n?([\s\S]*?)```/g, (_, code) => `\0${blocks.push(code) - 1}\0`);
-  const out = [];
-  let para = [];
-  const lists = [];
-  const flush = () => {
-    if (para.length) out.push(`<p>${para.join("<br>")}</p>`);
-    para = [];
-  };
-  const closeLists = (indent = -1) => {
-    while (lists.length && lists.at(-1).indent > indent) out.push(`</li></${lists.pop().tag}>`);
-  };
-  for (const line of src.split("\n")) {
-    const item = line.match(/^(\s*)(?:[*+-]|(\d+)[.)])\s+(.*)$/);
-    if (/^\s*(?:[-*_]\s*){3,}$/.test(line) || /^\s*\0\d+\0\s*$/.test(line) || /^#{1,6}\s/.test(line)) {
-      flush();
-      closeLists();
-      if (line.includes("\0")) out.push(line.trim());
-      else if (line.startsWith("#")) out.push(`<div class="h">${inlineMarkdown(line.replace(/^#+\s+/, ""))}</div>`);
-      else out.push("<hr>");
-    } else if (item) {
-      flush();
-      const indent = item[1].replace(/\t/g, "    ").length;
-      const tag = item[2] ? "ol" : "ul";
-      closeLists(indent);
-      const top = lists.at(-1);
-      if (top?.indent === indent && top.tag === tag) {
-        out.push("</li>");
-      } else {
-        if (top?.indent === indent) out.push(`</li></${lists.pop().tag}>`);
-        out.push(tag === "ol" ? `<ol start="${item[2]}">` : "<ul>");
-        lists.push({ tag, indent });
-      }
-      out.push(`<li>${inlineMarkdown(item[3])}`);
-    } else if (!line.trim()) {
-      flush();
-    } else if (lists.length && /^\s/.test(line)) {
-      out.push(`<br>${inlineMarkdown(line.trim())}`);
-    } else {
-      closeLists();
-      para.push(inlineMarkdown(line));
-    }
-  }
-  flush();
-  closeLists();
-  const html = out.join("").replace(/\0(\d+)\0/g, (_, i) => `<pre><code>${blocks[i]}</code></pre>`);
-  return linkRefs(html);
-}
-
 function renderEntry(entry) {
   const div = document.createElement("div");
   div.className = `msg ${entry.role}`;
@@ -222,7 +146,7 @@ function renderEntry(entry) {
 function setText(div, text) {
   const entry = entries.get(div);
   entry.text = text;
-  if (entry.role === "assistant") div.innerHTML = renderMarkdown(text);
+  if (entry.role === "assistant") div.innerHTML = linkRefs(markdownToHtml(text));
   else div.textContent = text;
 }
 
@@ -265,8 +189,6 @@ function saveChat() {
     chrome.storage.session.set({ [key]: value }).catch(() => {});
   });
 }
-
-const size = (ms) => ms.reduce((n, m) => n + formatMsg(m).length, 0);
 
 async function switchChat(roomId) {
   if (chat.roomId === roomId) return;
@@ -408,17 +330,6 @@ async function refreshInfo() {
   else el.info.textContent = `${r.name} (${r.memberCount ?? "?"} members)`;
 }
 
-function replyMarker(m) {
-  if (!m.replyTo) return "";
-  const who = m.replyToSender;
-  const target = m.replyRef ? `[#${m.replyRef}]${who ? ` ${who}` : ""}` : who ? `an earlier message by ${who}` : "an earlier message";
-  return ` (replying to ${target})`;
-}
-
-function formatMsg(m) {
-  return `${m.ref ? `[#${m.ref}] ` : ""}[${formatTime(m.ts)}] ${m.sender}${replyMarker(m)}: ${m.body}`;
-}
-
 function toolSentence(names) {
   const web = names.filter((n) => n === "web_search" || n === "fetch_url");
   const parts = [
@@ -498,54 +409,12 @@ function roomWindow(messages) {
   const start = messages.findIndex((m) => m.id === chat.anchor);
   if (start >= 0) {
     const shown = linkReplies(messages.slice(start));
-    if (size(shown) <= budget) return shown;
+    if (messagesSize(shown) <= budget) return shown;
   }
   const recent = linkReplies(messages.slice(-Math.ceil(cfg.maxMsgs * 0.75)));
   const shown = linkReplies(recent.slice(recent.length - fitLines(recent, budget * 0.75).length));
   chat.anchor = shown[0]?.id ?? null;
   return shown;
-}
-
-function weekStart(m) {
-  const d = new Date(m.ts);
-  d.setHours(0, 0, 0, 0);
-  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
-  return d.getTime();
-}
-
-function runsBy(messages, key) {
-  const runs = [];
-  let last;
-  for (const m of messages) {
-    const k = key(m);
-    if (!runs.length || k !== last) runs.push([]);
-    runs.at(-1).push(m);
-    last = k;
-  }
-  return runs;
-}
-
-// Calendar weeks, then days, then runs that fit: older parts keep the same
-// messages from one run to the next, so their summaries can be cached.
-function splitParts(messages, budget) {
-  const keys = [weekStart, (m) => formatTime(m.ts).slice(0, 10)];
-  const split = (ms, level) => {
-    if (size(ms) <= budget) return [ms];
-    if (level < keys.length) return runsBy(ms, keys[level]).flatMap((run) => split(run, level + 1));
-    const out = [[]];
-    let used = 0;
-    for (const m of ms) {
-      const len = formatMsg(m).length;
-      if (used + len > budget && out.at(-1).length) {
-        out.push([]);
-        used = 0;
-      }
-      out.at(-1).push(m);
-      used += len;
-    }
-    return out;
-  };
-  return split(messages, 0);
 }
 
 async function partKey(request, part) {
@@ -674,30 +543,6 @@ async function webSearch(query) {
   });
   if (!results.length) throw new Error("search returned no parseable results (possible bot check)");
   return `${results.join("\n\n")}\n\n${SNIPPET_NOTE}`;
-}
-
-// This computer and private networks, by address, local-only name, or one of the
-// public domains that resolve to the address their name spells out
-// (127.0.0.1.nip.io). Any other public name that resolves to a private address
-// is not caught.
-function isLocalUrl(url) {
-  const h = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (h.includes(":")) return h === "::" || h === "::1" || /^(?:f[cd]|fe[89ab])/.test(h) || h.startsWith("::ffff:");
-  if (/^[\d.]+$/.test(h)) {
-    return /^(?:0|10|127)\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\.|^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
-  }
-  return (
-    !h.includes(".") ||
-    /\.(?:localhost|local|lan|internal|home\.arpa)$/.test(h) ||
-    /(?:^|\.)(?:nip\.io|sslip\.io|xip\.io|localtest\.me|lvh\.me|vcap\.me|traefik\.me)$/.test(h)
-  );
-}
-
-// Why fetch_url must not open a URL, or null. Services on this computer and
-// network usually listen on a port of their own; public sites use the default.
-function refusal(url) {
-  if (new URL(url).port) return "it names a port, as services on this computer or network usually do";
-  return isLocalUrl(url) ? "it points to this computer or a local network" : null;
 }
 
 const BLOCKS =
@@ -1121,26 +966,6 @@ async function searchInput() {
     status.remove();
     finish();
   }
-}
-
-// One button per line: label | period | prompt. Period words: Nd (days),
-// unread (since the read marker), mentions (only messages addressed to the user).
-function parseButtons(text) {
-  const buttons = [];
-  const bad = [];
-  for (const line of text.split("\n")) {
-    if (!line.trim()) continue;
-    const [label, period = "", ...rest] = line.split("|").map((s) => s.trim());
-    const prompt = rest.join("|");
-    const words = period.toLowerCase().split(/\s+/).filter(Boolean);
-    if (!label || !prompt || words.some((w) => !/^(?:\d+d|unread|mentions)$/.test(w))) {
-      bad.push(label || line.trim());
-      continue;
-    }
-    const days = Number(words.find((w) => /^\d+d$/.test(w))?.slice(0, -1) ?? 0);
-    buttons.push({ label, prompt, days, unread: words.includes("unread"), mentions: words.includes("mentions") });
-  }
-  return { buttons, bad };
 }
 
 function renderButtons() {

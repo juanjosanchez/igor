@@ -1,0 +1,24 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Syntax
+        run: |
+          for f in src/*.js; do
+            [ "$f" = src/background.js ] && t=commonjs || t=module
+            node --check --input-type=$t < "$f"
+          done
+          node --check --input-type=commonjs < tests/harness/stub.js
+      - name: Tests
+        run: node --test tests/*.test.mjs
