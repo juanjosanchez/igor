@@ -1144,9 +1144,14 @@ el.grant.addEventListener("click", async () => {
   refreshInfo();
 });
 $("forget-sites").addEventListener("click", () => {
+  const origins = cfg.sites.map((o) => `${o}/*`);
   save({ sites: [] });
   showSites();
   refreshInfo();
+  // optional permissions can be given back; access to all sites, if granted, stays
+  if (origins.length) {
+    chrome.permissions.remove({ origins }).catch((e) => notice(`Could not give back access to ${origins.join(", ")}: ${e.message ?? e}`));
+  }
 });
 
 chrome.tabs.onActivated.addListener(refreshInfo);

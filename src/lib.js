@@ -136,16 +136,31 @@ export function splitParts(messages, budget) {
   return split(messages, 0);
 }
 
+const V4_LOCAL = [
+  "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+  "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/3",
+];
+const v4 = (a) => a.split(".").reduce((n, o) => n * 256 + Number(o), 0);
+const inCidr = (n, cidr) => {
+  const [a, bits] = cidr.split("/");
+  return (n ^ v4(a)) >>> (32 - bits) === 0;
+};
+
 // This computer and private networks, by address, local-only name, or one of the
 // public domains that resolve to the address their name spells out
 // (127.0.0.1.nip.io). Any other public name that resolves to a private address
-// is not caught.
+// is not caught. URL has already written IPv4 as dotted decimal and IPv6 as
+// compressed lowercase hex.
 export function isLocalUrl(url) {
   const h = new URL(url).hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
-  if (h.includes(":")) return h === "::" || h === "::1" || /^(?:f[cd]|fe[89ab])/.test(h) || h.startsWith("::ffff:");
-  if (/^[\d.]+$/.test(h)) {
-    return /^(?:0|10|127)\.|^169\.254\.|^192\.168\.|^172\.(?:1[6-9]|2\d|3[01])\.|^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
+  if (h.includes(":")) {
+    // the first two 16-bit groups; after "::" every group is zero
+    const [g0 = 0, g1 = 0] = h.split("::")[0].split(":").map((x) => parseInt(x || "0", 16));
+    // fc00::/6 (unique local, link/site-local, multicast), ::/32 (loopback, IPv4-compatible
+    // and -mapped), 64:ff9b::/32 (NAT64), 2002::/16 (6to4)
+    return g0 >= 0xfc00 || (g0 === 0 && g1 === 0) || (g0 === 0x64 && g1 === 0xff9b) || g0 === 0x2002;
   }
+  if (/^[\d.]+$/.test(h)) return V4_LOCAL.some((c) => inCidr(v4(h), c));
   return (
     !h.includes(".") ||
     /\.(?:localhost|local|lan|internal|home\.arpa)$/.test(h) ||
