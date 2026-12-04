@@ -18,6 +18,7 @@ const DEFAULTS = {
   buttons: DEFAULT_BUTTONS,
   partDays: 60,
   keepAlive: 30,
+  confirmSearch: true,
   // origins the user approved as their Element
   sites: [],
 };
@@ -63,6 +64,7 @@ async function loadCfg() {
   $("buttons").value = cfg.buttons;
   $("part-days").value = cfg.partDays;
   $("keep-alive").value = cfg.keepAlive;
+  $("confirm-search").checked = cfg.confirmSearch;
 }
 
 function save(patch) {
@@ -638,11 +640,39 @@ async function findMessages(roomId, query) {
 const MAX_QUERY = 150;
 const MAX_SEARCHES = 5;
 
+// The user sees the query before it is sent: true for Search, false for Skip, and
+// a rejection if the answer is stopped first.
+function confirmSearch(query, signal) {
+  return new Promise((resolve, reject) => {
+    const div = notice(`Search the web for: ${query}`, "tool");
+    const done = (settle, value) => {
+      signal.removeEventListener("abort", onAbort);
+      div.remove();
+      settle(value);
+    };
+    const onAbort = () => done(reject, new Error("the user stopped this answer before the search was sent"));
+    for (const [label, ok] of [["Search", true], ["Skip", false]]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.addEventListener("click", () => done(resolve, ok));
+      div.append(" ", b);
+    }
+    signal.addEventListener("abort", onAbort);
+  });
+}
+
 async function runTool(name, args, ctx) {
+  if (ctx.signal.aborted) throw new Error("the user stopped this answer");
   if (name === "web_search") {
     const query = String(args?.query ?? "");
     if (query.length > MAX_QUERY) throw new Error(`queries are limited to ${MAX_QUERY} characters; search with a few keywords`);
     if (++ctx.searches > MAX_SEARCHES) throw new Error(`at most ${MAX_SEARCHES} searches per answer; answer with what you have`);
+    // next > 1: the chat has numbered room messages, kept with the saved chat even when uncited
+    if (cfg.confirmSearch && (ctx.room || ctx.chat.next > 1) && !(await confirmSearch(query, ctx.signal))) {
+      addMsg("error", `Did not search the web for: ${query}`);
+      throw new Error("the user did not allow this search; answer without searching the web");
+    }
     return webSearch(query);
   }
   if (name === "fetch_url") {
@@ -772,7 +802,8 @@ async function ask(text, opts = null) {
   let answered = false;
   cutAt = 0;
   // Clear may swap the chat mid-answer; the rest of this answer stays with the old one
-  const { history } = chat;
+  const answerChat = chat;
+  const { history } = answerChat;
   const before = history.length;
   const shown = addMsg("user", text);
   noteUrls(text);
@@ -819,6 +850,8 @@ async function ask(text, opts = null) {
       skip: room?.messages?.length ?? 0,
       before: room?.messages?.[0]?.ts ?? Infinity,
       searches: 0,
+      chat: answerChat,
+      signal: abort.signal,
     };
     if (opts && ctx.room) {
       const r = ctx.room;
@@ -1060,6 +1093,7 @@ function saveWhole(e, key, min) {
   e.target.value = cfg[key];
 }
 $("keep-alive").addEventListener("change", (e) => saveWhole(e, "keepAlive", 1));
+$("confirm-search").addEventListener("change", (e) => save({ confirmSearch: e.target.checked }));
 $("part-days").addEventListener("change", (e) => {
   saveWhole(e, "partDays", 0);
   prunePartCache();
