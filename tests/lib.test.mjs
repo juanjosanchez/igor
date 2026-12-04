@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { escapeHtml, isLocalUrl, markdownToHtml, messagesSize, normUrl, parseButtons, refusal, splitParts } from "../src/lib.js";
+import { escapeHtml, isLocalUrl, markdownToHtml, messagesSize, normUrl, parseButtons, refusal, splitParts, stripHandlers } from "../src/lib.js";
 
 for (const u of [
   "http://127.0.0.1/", "http://2130706433/", "http://0x7f.1/", "http://[::1]/", "http://[::ffff:127.0.0.1]/",
@@ -45,4 +45,23 @@ for (const p of parts) assert.ok(messagesSize(p) <= 2000 || p.length === 1);
 const again = splitParts(msgs.slice(0, 40), 2000);
 assert.deepEqual(again[0].map((m) => m.id), parts[0].map((m) => m.id), "older parts stay the same when newer messages are added");
 console.log("splitParts OK");
+assert.equal(stripHandlers("<p>set one = 5 and onion = 7</p>"), "<p>set one = 5 and onion = 7</p>");
+assert.equal(stripHandlers('<a href="/x" onclick="go()" class=a>k</a>'), '<a href="/x" class=a>k</a>');
+assert.equal(stripHandlers("<img src=x onerror=alert(1)>text onload = y"), "<img src=x>text onload = y");
+assert.equal(stripHandlers('<a title="x>y" onclick="go()">t</a>'), '<a title="x>y">t</a>');
+assert.equal(stripHandlers('<a title="a onclick=b" href=u>t</a>'), '<a title="a onclick=b" href=u>t</a>');
+assert.equal(stripHandlers("<img/onerror=alert(1)>"), "<img>");
+assert.equal(stripHandlers('<a href="x"onclick="go()">t</a>'), '<a href="x">t</a>');
+assert.equal(stripHandlers("<one onx=1>a < set one = 5 > c</one>"), "<one>a < set one = 5 > c</one>");
+assert.equal(stripHandlers('<script onload="x"src="y">1</script>'), '<script src="y">1</script>');
+assert.equal(stripHandlers('<a onclick=f("x") href=y>t</a>'), "<a href=y>t</a>");
+assert.equal(stripHandlers("<a href=x' onclick=y>t</a>"), "<a href=x'>t</a>");
+assert.equal(stripHandlers("<a title=it's>set once = 5, don't</a>"), "<a title=it's>set once = 5, don't</a>");
+assert.equal(stripHandlers('<a title="x onclick=y'), '<a title="x onclick=y');
+for (const s of ["<a " + "on".repeat(1e5) + ">", "<a onclick=x" + " ".repeat(1e5) + ">", '<a"b" '.repeat(2e4) + "'", "<a" + "x".repeat(1e5) + "'"]) {
+  const t = performance.now();
+  stripHandlers(s);
+  assert.ok(performance.now() - t < 500, "stripHandlers stays linear");
+}
+console.log("stripHandlers OK");
 console.log("ALL OK");

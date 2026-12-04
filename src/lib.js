@@ -179,3 +179,31 @@ export function parseButtons(text) {
   }
   return { buttons, bad };
 }
+
+// Inline on* handlers in fetched pages trip the extension CSP even in an inert
+// DOMParser document, so drop them. Only inside tags: page text such as
+// "set one = 5" must survive. One linear forward pass using the tokenizer's
+// rules: quotes delimit only right after "=", unquoted values end at space or ">".
+export function stripHandlers(html) {
+  const tag = /<[a-z][^\s/>]*/gi;
+  const attr = /([\s/]*)([^\s/>][^\s/>=]*)(?:\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s>]*))?/y;
+  let out = "";
+  let last = 0;
+  // an attribute run ends only at spaces or slashes before ">" or the end, so the
+  // tag's tail is copied with the text that follows it
+  while (tag.exec(html)) {
+    out += html.slice(last, tag.lastIndex);
+    let gap = false;
+    attr.lastIndex = last = tag.lastIndex;
+    for (let a; (a = attr.exec(html)); ) {
+      last = attr.lastIndex;
+      if (/^on[a-z]+$/i.test(a[2])) gap = true;
+      else {
+        out += gap && !a[1] ? ` ${a[0]}` : a[0];
+        gap = false;
+      }
+    }
+    tag.lastIndex = last;
+  }
+  return out + html.slice(last);
+}
