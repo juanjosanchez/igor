@@ -379,7 +379,8 @@ function getRoom(limit, since = 0, after = null) {
 let lastLoad = null;
 
 async function loadRecent() {
-  const prev = lastLoad?.roomId === chat.roomId && Date.now() - lastLoad.at < 15 * 60000 ? lastLoad : null;
+  const prev =
+    lastLoad?.roomId === chat.roomId && lastLoad.limit === cfg.maxMsgs && Date.now() - lastLoad.at < 15 * 60000 ? lastLoad : null;
   const r = await getRoom(cfg.maxMsgs, 0, prev?.messages.at(-1)?.id ?? null);
   if (r.error) return r;
   if (prev && r.after) {
@@ -388,7 +389,7 @@ async function loadRecent() {
     for (const m of r.messages) if (m.replyTo && !m.replyToSender) m.replyToSender = known.get(m.replyTo)?.sender;
     r.messages = [...prev.messages.filter((m) => !gone.has(m.id)), ...r.messages].slice(-cfg.maxMsgs);
   }
-  lastLoad = { roomId: r.roomId, messages: r.messages, at: prev?.at ?? Date.now() };
+  lastLoad = { roomId: r.roomId, limit: cfg.maxMsgs, messages: r.messages, at: prev?.at ?? Date.now() };
   return r;
 }
 
@@ -464,7 +465,9 @@ function systemPrompt(room, toolNames) {
   // say outright that a window is complete; left to compare timestamps, models report it as empty
   const what =
     room.since && lines.length === room.messages.length
-      ? `All ${lines.length} ${kind} since ${formatTime(room.since)}, the whole requested period`
+      ? room.truncated
+        ? `The ${lines.length} ${kind} from ${formatTime(room.messages[0].ts)} on; earlier messages of the requested period could not be loaded`
+        : `All ${lines.length} ${kind} since ${formatTime(room.since)}, the whole requested period`
       : room.anchored
         ? `Most recent ${kind}`
         : `Most recent ${lines.length} ${kind}`;
@@ -657,7 +660,6 @@ const SNIPPET_NOTE =
 // once the next answer is done: they cannot steer later answers or fill the
 // window, and a follow-up right after still has them (gemma rarely reopens a page).
 function trimWebResult(name, args, content) {
-  if (content.startsWith("Error")) return null;
   if (name === "fetch_url") {
     return `(The text of ${args?.url} was removed. Do not answer from memory: to answer anything else about this page, call fetch_url with that URL again.)`;
   }
@@ -671,8 +673,9 @@ async function webSearch(query) {
   if (!res.ok) throw new Error(`search blocked or failed (HTTP ${res.status})`);
   const doc = parseHtml(await res.text());
   const results = [...doc.querySelectorAll(".snippet[data-type=web]")].slice(0, 6).map((r) => {
-    const title = (r.querySelector(".title") ?? r.querySelector("a"))?.textContent.trim();
-    const desc = r.querySelector(".content, .snippet-description, .generic-snippet")?.textContent.trim() ?? "";
+    // one line each, so trimWebResult can tell results apart by blank lines
+    const title = (r.querySelector(".title") ?? r.querySelector("a"))?.textContent.replace(/\s+/g, " ").trim();
+    const desc = r.querySelector(".content, .snippet-description, .generic-snippet")?.textContent.replace(/\s+/g, " ").trim() ?? "";
     const href = r.querySelector("a")?.href;
     noteUrls(href ?? "");
     return `${title}\n${href}\n${desc}`;
@@ -785,7 +788,7 @@ async function findMessages(roomId, query) {
   registerRefs(r);
   const lines = fitLines(r.messages, MAX_TOOL_OUTPUT);
   const scope = r.capped
-    ? `since ${formatTime(r.back)} (older history was not searched)`
+    ? `${r.back ? `since ${formatTime(r.back)}` : "in the newest events"} (older history was not searched)`
     : "in the room's whole history";
   if (!lines.length) return `No messages ${scope} contain all of: ${q}. Try other or fewer words.`;
   const head =
@@ -950,8 +953,10 @@ async function ask(text, opts = null) {
       const loadAt = performance.now();
       room = opts?.since ? await getRoom(MAX_WINDOW_MSGS, opts.since) : await loadRecent();
       roomMs = performance.now() - loadAt;
+      if (abort.signal.aborted) return;
       if (room.error && opts) {
         history.pop();
+        if (status) setText(status, `could not load messages since ${formatTime(opts.since)}`);
         addMsg("error", `Needs the open room (${room.error}).`);
         return;
       }
@@ -1051,13 +1056,15 @@ async function ask(text, opts = null) {
         const { name, arguments: args } = call.function;
         addMsg("tool", `${name}(${JSON.stringify(args)})`);
         let content;
+        let failed = false;
         try {
           content = await runTool(name, args, ctx);
         } catch (e) {
           content = `Error: ${e.message}`;
+          failed = true;
         }
         history.push({ role: "tool", tool_name: name, content });
-        const short = trimWebResult(name, args, content);
+        const short = failed ? null : trimWebResult(name, args, content);
         if (short) trims.push([history.length - 1, short]);
       }
     }
@@ -1068,6 +1075,8 @@ async function ask(text, opts = null) {
     if (e.tooLong) {
       history.length = before;
       for (let k = trims.length - 1; k >= 0; k--) if (trims[k][0] >= before) trims.splice(k, 1);
+      // the previous answer's pages may be what no longer fits
+      answered = true;
     }
   } finally {
     // the previous answer's web results go now; this answer's stay for one more question

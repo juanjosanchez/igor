@@ -215,7 +215,13 @@ export async function searchRoom(roomId, query, limit) {
     let from = null;
     let start = false;
     for (let i = 0; i < 30 && found.length < limit && !start; i++) {
-      const page = await client.createMessagesRequest(roomId, from, 100, "b");
+      let page;
+      try {
+        page = await client.createMessagesRequest(roomId, from, 100, "b");
+      } catch {
+        if (!i) return { error: "could not read the room's history" };
+        break;
+      }
       const batch = (page.chunk || []).map(mapper);
       await Promise.all(batch.map((e) => client.decryptEventIfNeeded?.(e)));
       for (const e of batch.filter(isMessage)) {
