@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Igor",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Igor: a local-LLM chat sidebar for Element Web that knows the room you are looking at.",
   "permissions": ["sidePanel", "scripting", "tabs", "storage"],
   "host_permissions": [
